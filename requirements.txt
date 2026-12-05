@@ -1,4 +1,6 @@
 streamlit
-plotly
 pandas
 pytz
+requests
+yfinance
+fpdf2
