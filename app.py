@@ -8,7 +8,7 @@ import pytz
 import os
 
 # --- CONFIGURACIÓN DE PÁGINA ---
-st.set_page_config(page_title="Condor Café V4.0 | CIR Agro - Café Roldán", page_icon="🦅", layout="wide")
+st.set_page_config(page_title="Condor Café V4.1 | CIR Agro - Café Roldán", page_icon="🦅", layout="wide")
 
 LOGO_PATH = "logo_ciragro.png"
 LB_POR_KG = 2.20462
@@ -55,24 +55,46 @@ def verificar_acceso():
 
 verificar_acceso()
 
-# --- 2. CAPTURA DE DATOS EN TIEMPO REAL ---
-@st.cache_data(ttl=1800)
+# --- 2. CAPTURA DE DATOS EN TIEMPO REAL (TRIPLE BLINDAJE TRM Y ICE) ---
+@st.cache_data(ttl=1800, show_spinner="Consultando TRM y Contrato C en vivo...")
 def obtener_datos_mercado():
-    trm_val = 4150.0
+    trm_val = None
     fuente_trm = "Respaldo Manual"
+    vigencia_trm = ""
+    headers = {"User-Agent": "Mozilla/5.0 (CondorCafe/4.1)"}
+
+    # Intento 1: Datos Abiertos Colombia (Superfinanciera / BanRep)
     try:
-        resp = requests.get("https://www.datos.gov.co/resource/32sa-8pi3.json?$limit=1&$order=vigenciahasta DESC", timeout=5)
+        url_trm = "https://www.datos.gov.co/resource/32sa-8pi3.json?$limit=1&$order=vigenciahasta DESC"
+        resp = requests.get(url_trm, headers=headers, timeout=12)
         if resp.status_code == 200 and len(resp.json()) > 0:
-            trm_val = float(resp.json()[0]["valor"])
-            fuente_trm = "Banco de la República (En vivo)"
+            dato = resp.json()[0]
+            trm_val = float(dato["valor"])
+            fecha_vig = dato.get("vigenciahasta", "")[:10]
+            fuente_trm = f"Superfinanciera / BanRep ({fecha_vig})"
     except Exception:
         pass
+
+    # Intento 2: Respaldo automático Yahoo Finance (USD/COP)
+    if trm_val is None:
+        try:
+            fx = yf.Ticker("COP=X").history(period="5d")
+            if not fx.empty:
+                trm_val = round(float(fx["Close"].iloc[-1]), 2)
+                fuente_trm = "Yahoo Finance USD/COP (En vivo)"
+        except Exception:
+            pass
+
+    # Intento 3: Respaldo manual si ambas APIs caen
+    if trm_val is None:
+        trm_val = 3650.0
+        fuente_trm = "Respaldo Manual (Verificar)"
 
     contrato_c_val = 2.60
     fuente_ice = "Respaldo Manual"
     try:
         ticker = yf.Ticker("KC=F")
-        hist = ticker.history(period="1d")
+        hist = ticker.history(period="5d")
         if not hist.empty:
             contrato_c_val = round(float(hist["Close"].iloc[-1]) / 100.0, 4)
             fuente_ice = "ICE NYSE (En vivo)"
@@ -89,7 +111,7 @@ with col_h1:
     if os.path.exists(LOGO_PATH):
         st.image(LOGO_PATH, width=120)
 with col_h2:
-    st.title("🦅 Condor Café — Simulador Comercial V4.0")
+    st.title("🦅 Condor Café — Simulador Comercial V4.1")
     st.caption(f"Ejecutivo activo: **{st.session_state.usuario_actual}** | Centro de Innovación Roldán — Café Roldán")
 with col_h3:
     st.write("")
@@ -99,6 +121,12 @@ with col_h3:
 
 # --- 3. BARRA LATERAL: VECTORES PARAMÉTRICOS GLOBALES ---
 st.sidebar.header("📊 Vectores Paramétricos")
+if st.sidebar.button("🔄 Actualizar TRM y Bolsa ahora"):
+    obtener_datos_mercado.clear()
+    st.rerun()
+
+if "Respaldo Manual" in fuente_trm or "Respaldo Manual" in fuente_ice:
+    st.sidebar.warning("⚠️ Alguna fuente en vivo no respondió; verifica los valores manuales.")
 
 st.sidebar.subheader("1. Mercado Internacional y Divisas")
 contrato_c = st.sidebar.number_input(f"Contrato C Base (USD/lb) [{fuente_ice}]", value=contrato_c_auto, step=0.01, format="%.4f")
@@ -129,7 +157,7 @@ meses_fin = st.sidebar.number_input("Meses de Financiación", value=1.0, step=0.
 # --- 4. CONVERSOR GRAVIMÉTRICO CRUZADO Y TABLERO DE 3 ESCENARIOS ---
 st.markdown("---")
 st.subheader("🔄 Conversor Gravimétrico y Comparativa Simultánea (Ancla CPS Plaza)")
-st.caption(f"ℹ️ **Referencia Cooperandes (FR 94 - Solo Informativo):** `${precio_cooperandes:,.0f} COP/carga` — *No incluido en motores de cálculo.*")
+st.caption(f"ℹ️ **TRM Activa:** `${trm:,.2f} COP/USD` ({fuente_trm}) | **Referencia Cooperandes (FR 94 - Solo Informativo):** `${precio_cooperandes:,.0f} COP/carga`")
 
 conv_c1, conv_c2 = st.columns([2.2, 1])
 with conv_c1:
@@ -550,6 +578,7 @@ def renderizar_simulador(nombre_proceso, clave_proc_pdf, factor_sincronizado, pr
             "Contrato_C_USD_lb": contrato_c,
             "Prima_Colombia_NYSE_USD_lb": prima_colombia_nyse,
             "TRM": trm,
+            "Fuente_TRM": fuente_trm,
             "Ref_Cooperandes_COP": precio_cooperandes,
             "Ancla_Plaza_CPS_COP": precio_plaza_cps,
             "Prima_Caficultor_COP": prima_caf_cop,
